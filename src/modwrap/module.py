@@ -217,7 +217,7 @@ class ModuleWrapper:
 
     def get_dependencies(self) -> Dict[str, List[str]]:
         """Categorize imports as stdlib / third-party / missing."""
-        tree = ast.parse(self._path.read_text(), filename=str(self._path))
+        tree = ast.parse(self._path.read_text(encoding="utf-8"), filename=str(self._path))
         imports = set()
 
         for node in ast.walk(tree):
@@ -268,7 +268,7 @@ class ModuleWrapper:
 
     def _validate_source(self) -> None:
         try:
-            ast.parse(self._path.read_text(), filename=str(self._path))
+            ast.parse(self._path.read_text(encoding="utf-8"), filename=str(self._path))
         except SyntaxError as exc:
             raise ValueError(f"Invalid Python syntax in {self._path}") from exc
 
