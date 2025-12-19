@@ -14,14 +14,6 @@ from importlib.util import spec_from_file_location, module_from_spec
 class ModuleWrapper:
     """
     Dynamic and safe Python module loader.
-
-    Supports:
-    - Standalone modules
-    - Packages and namespace packages
-    - pyproject.toml discovery
-    - src layout
-    - uv / pipx compatibility
-    - Relative imports
     """
 
     # Constants
