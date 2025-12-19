@@ -1,9 +1,19 @@
 # modwrap/core.py
 
-# Built-in imports
+"""
+Safe and deterministic dynamic Python module loader.
+
+This module provides the ModuleWrapper class, which loads Python source files
+in a controlled manner, validates syntax and signatures, and exposes reflection
+helpers without executing untrusted code prematurely.
+"""
+
+from __future__ import annotations
+
 import ast
 import inspect
 import sys
+import tokenize
 from pathlib import Path
 from types import ModuleType
 from typing import Dict, List, Optional, Union, get_type_hints
@@ -13,22 +23,39 @@ from importlib.util import spec_from_file_location, module_from_spec
 
 class ModuleWrapper:
     """
-    Dynamic and safe Python module loader.
-    """
+    Safe dynamic Python module loader with introspection utilities.
 
-    # Constants
+    The module source is read exactly once during initialization, validated,
+    cached in memory, and reused for all subsequent operations.
+
+    Attributes:
+        MAX_BYTES (int): Maximum allowed file size in bytes.
+    """
 
     MAX_BYTES: int = 1_000_000
 
-    # Constructor
-
     def __init__(
-        self, module_path: Union[str, Path], allow_large_file: bool = False
+        self,
+        module_path: Union[str, Path],
+        allow_large_file: bool = False,
     ) -> None:
+        """
+        Initialize a ModuleWrapper instance.
+
+        Args:
+            module_path: Path to the Python source file.
+            allow_large_file: Whether to allow files larger than MAX_BYTES.
+
+        Raises:
+            TypeError: If module_path is not a string or Path.
+            FileNotFoundError: If the file does not exist.
+            IsADirectoryError: If the path is not a file.
+            ValueError: If the file is too large or contains invalid Python.
+        """
         if not isinstance(module_path, (str, Path)):
             raise TypeError("module_path must be a string or Path")
 
-        self._path = Path(module_path).expanduser().resolve(strict=True)
+        self._path: Path = Path(module_path).expanduser().resolve(strict=True)
 
         if not self._path.exists():
             raise FileNotFoundError(f"File not found: {self._path}")
@@ -39,20 +66,17 @@ class ModuleWrapper:
         if not allow_large_file and self._path.stat().st_size > self.MAX_BYTES:
             raise ValueError(f"File too large: {self._path}")
 
+        self._source: str = self._read_source()
         self._validate_source()
 
         self._name: str = self._path.stem
         self._module: ModuleType = self._load_module()
-
-    # Dunder methods
 
     def __repr__(self) -> str:
         return f"ModuleWrapper(path={self._path!s}, name={self._name!r})"
 
     def __str__(self) -> str:
         return str(self._path)
-
-    # Properties
 
     @property
     def module(self) -> ModuleType:
@@ -69,14 +93,30 @@ class ModuleWrapper:
         """Resolved module name."""
         return self._name
 
-    # Public API
+    @property
+    def source(self) -> str:
+        """Cached Python source code."""
+        return self._source
 
     def get_callable(self, name: str) -> Callable:
-        """Return callable by name (supports Class.method)."""
+        """
+        Retrieve a callable by name.
+
+        Supports both functions and Class.method notation.
+
+        Args:
+            name: Callable name.
+
+        Returns:
+            Callable object.
+
+        Raises:
+            TypeError: If the resolved object is not callable.
+        """
         return self._resolve_callable(name)
 
     def has_callable(self, name: str) -> bool:
-        """Check whether callable exists."""
+        """Check whether a callable exists."""
         try:
             self._resolve_callable(name)
             return True
@@ -84,7 +124,16 @@ class ModuleWrapper:
             return False
 
     def validate_args(self, func_name: str, expected: List[str]) -> None:
-        """Validate function has given arguments."""
+        """
+        Validate that a callable defines the expected arguments.
+
+        Args:
+            func_name: Function or method name.
+            expected: List of required argument names.
+
+        Raises:
+            TypeError: If an argument is missing.
+        """
         fn = self._resolve_callable(func_name)
         sig = inspect.signature(fn)
         names = {p.name for p in sig.parameters.values() if p.name != "self"}
@@ -106,35 +155,38 @@ class ModuleWrapper:
         func_name: str,
         expected: Union[Dict[str, type], List[Union[str, tuple]]],
     ) -> None:
-        """Validate callable signature and types."""
+        """
+        Validate a callable signature and type annotations.
+
+        Args:
+            func_name: Callable name.
+            expected: Mapping or list of expected parameters.
+
+        Raises:
+            TypeError: If the signature does not match.
+        """
         fn = self._resolve_callable(func_name)
         sig = inspect.signature(fn)
         params = sig.parameters
         annotations = fn.__annotations__
 
         if isinstance(expected, dict):
-            for k, t in expected.items():
-                if k not in params:
-                    raise TypeError(f"Missing parameter: {k}")
-                if annotations.get(k) != t:
-                    raise TypeError(
-                        f"Bad type for {k}: expected {t}, got {annotations.get(k)}"
-                    )
-
-        elif isinstance(expected, list):
-            for item in expected:
-                if isinstance(item, tuple):
-                    name, t = item
-                else:
-                    name, t = item, None
-
+            for name, typ in expected.items():
                 if name not in params:
                     raise TypeError(f"Missing parameter: {name}")
-                if t and annotations.get(name) != t:
+                if annotations.get(name) != typ:
                     raise TypeError(
-                        f"Bad type for {name}: expected {t}, got {annotations.get(name)}"
+                        f"Bad type for {name}: expected {typ}, got {annotations.get(name)}"
                     )
-
+        elif isinstance(expected, list):
+            for item in expected:
+                name, typ = item if isinstance(item, tuple) else (item, None)
+                if name not in params:
+                    raise TypeError(f"Missing parameter: {name}")
+                if typ and annotations.get(name) != typ:
+                    raise TypeError(
+                        f"Bad type for {name}: expected {typ}, got {annotations.get(name)}"
+                    )
         else:
             raise TypeError("expected must be dict or list")
 
@@ -151,9 +203,20 @@ class ModuleWrapper:
             return False
 
     def get_class(
-        self, name: Optional[str] = None, must_inherit: Optional[type] = None
+        self,
+        name: Optional[str] = None,
+        must_inherit: Optional[type] = None,
     ) -> Optional[type]:
-        """Return matching class defined in module."""
+        """
+        Retrieve a class defined in the module.
+
+        Args:
+            name: Class name to match.
+            must_inherit: Required base class.
+
+        Returns:
+            Matching class or None.
+        """
         for obj in self._module.__dict__.values():
             if not isinstance(obj, type):
                 continue
@@ -175,54 +238,51 @@ class ModuleWrapper:
     def get_doc_summary(self, func_name: str) -> Optional[str]:
         """Return first line of callable docstring."""
         doc = self.get_doc(func_name)
-        return doc.splitlines()[0].strip() if doc else None
+        return doc.splitlines()[0] if doc else None
 
     def get_signature(self, func_path: str) -> Dict[str, Dict[str, object]]:
         """
-        Extract the signature of a callable as a structured mapping.
+        Extract a callable signature as structured metadata.
 
         Args:
-            func_path: Name of the function or 'Class.method'.
+            func_path: Function or Class.method path.
 
         Returns:
-            Dict[str, Dict[str, object]]: Mapping of argument names to:
-                - "type": stringified type annotation or "Any"
-                - "default": default value or None if no default
+            Mapping of argument metadata.
         """
         fn = self._resolve_callable(func_path)
         sig = inspect.signature(fn)
         hints = get_type_hints(fn)
 
-        signature: Dict[str, Dict[str, object]] = {}
-        for param in sig.parameters.values():
-            if param.name == "self":
-                continue
-
-            signature[param.name] = {
-                "type": str(hints.get(param.name, "Any")),
+        return {
+            p.name: {
+                "type": str(hints.get(p.name, "Any")),
                 "default": (
-                    None if param.default is inspect.Parameter.empty else param.default
+                    None if p.default is inspect.Parameter.empty else p.default
                 ),
             }
-
-        return signature
+            for p in sig.parameters.values()
+            if p.name != "self"
+        }
 
     def get_dependencies(self) -> Dict[str, List[str]]:
-        """Categorize imports as stdlib / third-party / missing."""
-        tree = ast.parse(self._path.read_text(encoding="utf-8"), filename=str(self._path))
+        """
+        Analyze import dependencies of the module.
+
+        Returns:
+            Mapping of stdlib, third-party, and missing imports.
+        """
+        tree = ast.parse(self._source, filename=str(self._path))
         imports = set()
 
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for n in node.names:
-                    imports.add(n.name.split(".")[0])
-            elif isinstance(node, ast.ImportFrom):
-                if node.module and node.level == 0:
-                    imports.add(node.module.split(".")[0])
+                    imports.add(n.name.split(".", 1)[0])
+            elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+                imports.add(node.module.split(".", 1)[0])
 
-        stdlib = set()
-        third = set()
-        missing = set()
+        stdlib, third, missing = set(), set(), set()
 
         for name in imports:
             try:
@@ -241,15 +301,36 @@ class ModuleWrapper:
             "missing": sorted(missing),
         }
 
-    # Internal helpers
+    def _read_source(self) -> str:
+        """
+        Read Python source code using PEP 263 compliant decoding.
+
+        Returns:
+            Source code as a string.
+
+        Raises:
+            ValueError: If decoding fails.
+        """
+        try:
+            with tokenize.open(self._path) as f:
+                return f.read()
+        except (UnicodeDecodeError, SyntaxError) as exc:
+            raise ValueError(f"Invalid Python source encoding in {self._path}") from exc
+
+    def _validate_source(self) -> None:
+        """Validate Python syntax."""
+        try:
+            ast.parse(self._source, filename=str(self._path))
+        except SyntaxError as exc:
+            raise ValueError(f"Invalid Python syntax in {self._path}") from exc
 
     def _resolve_callable(self, name: str) -> Callable:
         if "." in name:
-            cls, func = name.split(".", 1)
-            obj = self.get_class(cls)
-            if not obj:
-                raise AttributeError(cls)
-            fn = getattr(obj, func, None)
+            cls_name, fn_name = name.split(".", 1)
+            cls = self.get_class(cls_name)
+            if not cls:
+                raise AttributeError(cls_name)
+            fn = getattr(cls, fn_name, None)
         else:
             fn = getattr(self._module, name, None)
 
@@ -257,12 +338,6 @@ class ModuleWrapper:
             raise TypeError(f"{name} is not callable")
 
         return fn
-
-    def _validate_source(self) -> None:
-        try:
-            ast.parse(self._path.read_text(encoding="utf-8"), filename=str(self._path))
-        except SyntaxError as exc:
-            raise ValueError(f"Invalid Python syntax in {self._path}") from exc
 
     def _load_module(self) -> ModuleType:
         name = self._resolve_module_name()
@@ -273,7 +348,7 @@ class ModuleWrapper:
             submodule_search_locations=None if "." not in name else [],
         )
 
-        if spec is None or spec.loader is None:
+        if not spec or not spec.loader:
             raise ImportError(f"Unable to load module: {name}")
 
         module = module_from_spec(spec)
