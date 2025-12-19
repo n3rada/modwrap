@@ -1,4 +1,4 @@
-# modwrap/core.py
+# modwrap/module.py
 
 """
 Safe and deterministic dynamic Python module loader.
