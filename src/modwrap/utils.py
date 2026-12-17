@@ -1,28 +1,43 @@
 # modwrap/utils.py
 
-# Built-in imports
-from pathlib import Path
-from typing import Generator
+"""Helpers for wrapping every module in a directory."""
 
-# Local library imports
+from __future__ import annotations
+
+from collections.abc import Iterator
+from pathlib import Path
+
 from .module import ModuleWrapper
 
-def iter_modules(directory: str) -> "Generator[ModuleWrapper, None, None]":
-    """
-    Lazily iterates over all Python files (.py) in the specified directory
-    and yields a `ModuleWrapper` instance for each file.
 
-    This is useful for memory-efficient processing of modules in large directories,
-    or when you don't need to load all modules at once.
+def iter_modules(
+    directory: str | Path,
+    *,
+    allow_large_file: bool = False,
+    check_requirements: bool = True,
+    load: bool = True,
+) -> Iterator[ModuleWrapper]:
+    """Lazily wrap every Python file (``.py``) in a directory.
+
+    Each file is wrapped only when the iterator reaches it, which is useful
+    for large directories or when not every module is needed. Iteration
+    stops at the first file whose wrapper raises; pass ``load=False`` to
+    inspect every module (e.g. with ModuleWrapper.get_dependencies()) before
+    deciding which to load.
 
     Args:
-        directory (str): Path to the directory containing Python module files.
+        directory: Path to the directory containing Python module files.
+        allow_large_file: Passed to ModuleWrapper.
+        check_requirements: Passed to ModuleWrapper.
+        load: Passed to ModuleWrapper.
 
     Yields:
-        ModuleWrapper: A wrapper instance for each discovered Python file.
+        A wrapper for each Python file found.
 
     Raises:
-        NotADirectoryError: If the provided path is not a valid directory.
+        NotADirectoryError: If the path is not a directory.
+        Exception: Anything ModuleWrapper raises for a file, such as
+            UnsatisfiedRequirementsError or MissingImportsError.
     """
     dir_path = Path(directory).expanduser().resolve()
     if not dir_path.is_dir():
@@ -30,25 +45,45 @@ def iter_modules(directory: str) -> "Generator[ModuleWrapper, None, None]":
 
     for file in dir_path.iterdir():
         if file.is_file() and file.suffix == ".py":
-            yield ModuleWrapper(file)
+            yield ModuleWrapper(
+                file,
+                allow_large_file=allow_large_file,
+                check_requirements=check_requirements,
+                load=load,
+            )
 
 
-def list_modules(directory: str) -> list[ModuleWrapper]:
-    """
-    Returns a list of `ModuleWrapper` instances for all Python files (.py)
-    in the specified directory.
+def list_modules(
+    directory: str | Path,
+    *,
+    allow_large_file: bool = False,
+    check_requirements: bool = True,
+    load: bool = True,
+) -> list[ModuleWrapper]:
+    """Wrap every Python file (``.py``) in a directory.
 
-    This eagerly loads and wraps all modules in the directory into a list, which is
+    Unlike iter_modules(), every file is wrapped before returning, which is
     useful when random access or multiple passes are needed.
 
     Args:
-        directory (str): Path to the directory containing Python module files.
+        directory: Path to the directory containing Python module files.
+        allow_large_file: Passed to ModuleWrapper.
+        check_requirements: Passed to ModuleWrapper.
+        load: Passed to ModuleWrapper.
 
     Returns:
-        list[ModuleWrapper]: A list of wrapper instances, one for each .py file found.
+        A wrapper for each Python file found.
 
     Raises:
-        NotADirectoryError: If the provided path is not a valid directory.
+        NotADirectoryError: If the path is not a directory.
+        Exception: Anything ModuleWrapper raises for a file, such as
+            UnsatisfiedRequirementsError or MissingImportsError.
     """
-
-    return list(iter_modules(directory))
+    return list(
+        iter_modules(
+            directory,
+            allow_large_file=allow_large_file,
+            check_requirements=check_requirements,
+            load=load,
+        )
+    )

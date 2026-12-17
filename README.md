@@ -1,18 +1,27 @@
-**modwrap** is a pure Python 3 utility (no external dependencies) that lets you dynamically load and execute functions from any Python module. 🐍
+**modwrap** is a pure Python 3.11+ utility that lets you dynamically load and execute functions from any Python module, and checks the requirements a module declares before running it. Its only dependency is [`packaging`](https://pypi.org/project/packaging/), the PyPA reference implementation of the Python packaging standards.
 
-## 📦 Installation
+Loaded modules are trusted local code, not sandboxed extensions: loading a module executes its top-level code in the current interpreter.
+
+## Installation
 
 Install directly from [PyPI](https://pypi.org/project/modwrap/):
 ```shell
 pip install modwrap
 ```
 
-Could be add to your project using `poetry`:
+Or add it to a project with `poetry`:
 ```shell
 poetry add modwrap
 ```
 
-## 🔧 Programmatic Usage
+## Development
+
+```shell
+uv sync
+uv run pytest
+```
+
+## Programmatic Usage
 
 Use `modwrap` in your Python code to load modules, introspect callable signatures, and execute functions dynamically:
 
@@ -59,21 +68,96 @@ if wrapper.has_args("execute", ["command", "timeout"]):
     result = func(command="ls", timeout=30)
 ```
 
+### Declaring Requirements (PEP 723)
+
+A module can declare what it needs to run in an [inline script metadata](https://packaging.python.org/en/latest/specifications/inline-script-metadata/) block:
+
+```python
+# /// script
+# requires-python = ">=3.11"
+# dependencies = [
+#   "pyyaml>=6",
+#   "opencv-python",
+# ]
+# ///
+
+import yaml
+import cv2
+```
+
+Before executing the module, `ModuleWrapper` checks the block against the running interpreter and its installed distributions. Environment markers, version specifiers and extras are all taken into account. If anything is unmet, the module is **not executed** and `UnsatisfiedRequirementsError` (a subclass of `ImportError`) is raised, listing each unmet requirement with its exact specifier:
+
+```python
+from modwrap import ModuleWrapper, UnsatisfiedRequirementsError
+
+try:
+    wrapper = ModuleWrapper("./plugins/vision.py")
+except UnsatisfiedRequirementsError as exc:
+    print(exc)
+    # /plugins/vision.py declares requirements the running environment does not satisfy:
+    #   pyyaml>=6: not installed
+    #   opencv-python: not installed
+    exc.unsatisfied       # tuple of UnsatisfiedRequirement(requirement, reason, installed)
+    exc.requires_python   # the unmet requires-python specifier, or None
+```
+
+modwrap never installs anything and never modifies the environment: installing is left to the operator. Pass `check_requirements=False` to load regardless.
+
+The parsed block is available as `wrapper.script_metadata` (`None` without a block), with `dependencies`, `requires_python` and the `[tool]` table. It can also be read without loading the module:
+
+```python
+from modwrap import read_script_metadata
+
+meta = read_script_metadata(source)
+meta.python_satisfied()           # True / False
+meta.unsatisfied_dependencies()   # [] when everything is installed
+```
+
+A malformed block raises `ScriptMetadataError` (a subclass of `ValueError`). Malformed means two `script` blocks, invalid TOML, a dependency that isn't valid PEP 508, or a `requires-python` that isn't a valid PEP 440 specifier.
+
 ### Dependency Analysis
 
-Check what packages need to be installed:
+Every module can be analysed, with or without a PEP 723 block. Create the wrapper with `load=False` to inspect the module before any of its code runs. This works even for a module that could not be loaded at all:
+
+```python
+wrapper = ModuleWrapper("./plugins/vision.py", load=False)
+deps = wrapper.get_dependencies()   # executes nothing
+
+if not deps["missing"] and not deps["unsatisfied"]:
+    wrapper.load()                  # checks declared requirements, then executes
+```
+
+The module is also loaded on first access to anything that needs it, such as `wrapper.module` or `get_callable()`. `list_modules()` and `iter_modules()` accept the same `load`, `check_requirements` and `allow_large_file` options.
+
+The analysis returns:
 
 ```python
 deps = wrapper.get_dependencies()
 
-print("Standard library:", deps['stdlib'])
-print("Third-party packages:", deps['third_party'])
-print("Local imports:", deps['local'])
-
-# Check for missing dependencies
-if deps['missing']:
-    print(f"Install missing packages: pip install {' '.join(deps['missing'])}")
+deps["stdlib"]       # imported standard library modules
+deps["third_party"]  # other imported modules that can be found
+deps["missing"]      # imported modules that cannot be found
+deps["declared"]     # requirements from the PEP 723 block
+deps["unsatisfied"]  # declared requirements the environment does not satisfy
 ```
+
+`stdlib`, `third_party` and `missing` come from static analysis and hold *import* names (`yaml`, `cv2`). These are not always the names you install (`pyyaml`, `opencv-python`), so treat `missing` as a hint. `declared` and `unsatisfied` are authored *distribution* requirements, as written in the PEP 723 block.
+
+When loading fails because an import cannot be found, Python reports only the first one. modwrap raises `MissingImportsError` (a subclass of `ModuleNotFoundError`) listing every import of the module that cannot be found:
+
+```python
+from modwrap import MissingImportsError
+
+try:
+    ModuleWrapper("./plugins/vision.py")
+except MissingImportsError as exc:
+    exc.missing   # ('cv2', 'yaml')
+    exc.name      # 'cv2', the import that failed
+```
+
+If the failing import comes from an installed package's own dependencies, rather than from the module itself, the original `ModuleNotFoundError` is raised unchanged.
+
+A `# /// script` block only counts when it is written as comments starting in the first column. An example block inside a docstring or other string is ignored.
 
 ### Introspection
 

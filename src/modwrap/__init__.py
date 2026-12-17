@@ -1,6 +1,25 @@
 # modwrap/__init__.py
 
-from .module import ModuleWrapper
-from .utils import list_modules, iter_modules
+"""Dynamic loading, introspection and requirement checking for Python modules."""
 
-__all__ = ["ModuleWrapper", "list_modules", "iter_modules"]
+from .metadata import (
+    ScriptMetadata,
+    ScriptMetadataError,
+    UnsatisfiedRequirement,
+    UnsatisfiedRequirementsError,
+    read_script_metadata,
+)
+from .module import MissingImportsError, ModuleWrapper
+from .utils import iter_modules, list_modules
+
+__all__ = [
+    "MissingImportsError",
+    "ModuleWrapper",
+    "ScriptMetadata",
+    "ScriptMetadataError",
+    "UnsatisfiedRequirement",
+    "UnsatisfiedRequirementsError",
+    "iter_modules",
+    "list_modules",
+    "read_script_metadata",
+]
