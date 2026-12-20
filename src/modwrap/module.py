@@ -18,6 +18,7 @@ import inspect
 import sys
 import tokenize
 from collections.abc import Callable
+from importlib.machinery import PathFinder
 from importlib.util import find_spec, module_from_spec, spec_from_file_location
 from pathlib import Path
 from types import ModuleType
@@ -46,10 +47,17 @@ class MissingImportsError(ModuleNotFoundError):
     of the distributions that provide them (``pyyaml``). For exact install
     specifiers, declare dependencies in a PEP 723 script block.
 
+    Some missing names may exist as modules next to the source file. They
+    still cannot be imported: loading a file through ModuleWrapper does not
+    put its directory on ``sys.path``, unlike running it as a script. Those
+    names are listed in ``siblings``.
+
     Attributes:
         missing: Every top-level module the source imports that cannot be
             found, sorted. Includes imports guarded by ``try``/``except`` or
             inside functions, which may be optional.
+        siblings: The names in ``missing`` that exist as modules in the
+            source file's directory, which is not on ``sys.path``.
         name: The module whose import failed, as reported by Python.
         path: Path of the module being loaded.
     """
@@ -61,6 +69,7 @@ class MissingImportsError(ModuleNotFoundError):
         missing: list[str],
         failed: str,
         has_script_metadata: bool = False,
+        siblings: list[str] | None = None,
     ) -> None:
         """Initialize the error and build its message.
 
@@ -70,18 +79,29 @@ class MissingImportsError(ModuleNotFoundError):
             failed: The module whose import failed.
             has_script_metadata: Whether the module already has a PEP 723
                 script block, which tailors the hint in the message.
+            siblings: Names in ``missing`` that exist as modules in the
+                source file's directory.
         """
         self.missing = tuple(missing)
+        self.siblings = tuple(siblings or ())
 
-        where = "its" if has_script_metadata else "a PEP 723"
-        message = (
+        lines = [
             f"{module_path} imports modules that cannot be found: {', '.join(missing)} "
-            f"(failed on {failed!r})\n"
-            "These are import names, which may differ from the distribution names to "
-            f"install. Declare dependencies in {where} '# /// script' block to get "
-            "exact install specifiers."
-        )
-        super().__init__(message, name=failed, path=str(module_path))
+            f"(failed on {failed!r})"
+        ]
+        if self.siblings:
+            lines.append(
+                f"Found next to the module: {', '.join(self.siblings)}. Its directory is "
+                "not on sys.path; add it to sys.path, or import them through a package."
+            )
+        if set(self.missing) - set(self.siblings):
+            where = "its" if has_script_metadata else "a PEP 723"
+            lines.append(
+                "These are import names, which may differ from the distribution names to "
+                f"install. Declare dependencies in {where} '# /// script' block to get "
+                "exact install specifiers."
+            )
+        super().__init__("\n".join(lines), name=failed, path=str(module_path))
 
 
 class ModuleWrapper:
@@ -493,9 +513,11 @@ class ModuleWrapper:
             * ``stdlib``: imported standard library modules available on
               this interpreter.
             * ``third_party``: other imported modules that can be found.
-            * ``missing``: imported modules that cannot be found, including
-              standard library modules unavailable on this platform or
-              build (``winreg`` on Linux, ``tkinter`` without Tk).
+            * ``missing``: imported modules that cannot be found, so loading
+              the module would fail on them. Includes standard library
+              modules unavailable on this platform or build (``winreg`` on
+              Linux, ``tkinter`` without Tk), and modules next to the source
+              file when its directory is not on ``sys.path``.
             * ``declared``: requirements declared in the script metadata, in
               declaration order.
             * ``unsatisfied``: declared requirements the running environment
@@ -567,7 +589,33 @@ class ModuleWrapper:
             missing=missing,
             failed=error.name,
             has_script_metadata=self._metadata is not None,
+            siblings=self._find_siblings(missing),
         )
+
+    def _find_siblings(self, names: list[str]) -> list[str]:
+        """Find which names exist as modules in the source file's directory.
+
+        Such modules cannot be imported unless that directory is on
+        ``sys.path``: loading a file through ModuleWrapper does not add it,
+        unlike running the file as a script. Nothing is imported.
+
+        Args:
+            names: Top-level import names to look for.
+
+        Returns:
+            The names, in the given order, that a path finder locates in the
+            source file's directory: a ``.py`` file, a package, a namespace
+            package directory, or a compiled module.
+        """
+        directory = [str(self._path.parent)]
+        found = []
+        for name in names:
+            try:
+                if PathFinder.find_spec(name, directory) is not None:
+                    found.append(name)
+            except (ImportError, ValueError):
+                continue
+        return found
 
     def _read_source(self) -> str:
         """Read the source file using PEP 263 compliant decoding.

@@ -157,6 +157,8 @@ except MissingImportsError as exc:
 
 If the failing import comes from an installed package's own dependencies, rather than from the module itself, the original `ModuleNotFoundError` is raised unchanged.
 
+Modules sitting next to the loaded file (`import helper` with `helper.py` alongside) are only importable if that directory is on `sys.path`. Unlike running a file as a script, modwrap does not add it, so they are reported as `missing`. The error lists them in `exc.siblings`. To allow such imports, add the directory to `sys.path` before loading; they are then reported as found.
+
 A `# /// script` block only counts when it is written as comments starting in the first column. An example block inside a docstring or other string is ignored.
 
 ### Introspection

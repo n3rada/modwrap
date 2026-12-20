@@ -397,6 +397,37 @@ class TestDependencies:
         assert deps["declared"] == []
         assert deps["unsatisfied"] == []
 
+    def test_sibling_modules_follow_sys_path(self, write_module, tmp_path, monkeypatch):
+        # The report must match what loading does: siblings are missing while
+        # their directory is not on sys.path, and found once it is.
+        modules_dir = tmp_path / "modules"
+        modules_dir.mkdir(exist_ok=True)
+        (modules_dir / "local_helper.py").write_text("VALUE = 1\n", encoding="utf-8")
+        (modules_dir / "local_pkg").mkdir()
+        (modules_dir / "local_pkg" / "__init__.py").write_text("VALUE = 2\n", encoding="utf-8")
+        (modules_dir / "local_ns").mkdir()
+        (modules_dir / "local_ns" / "part.py").write_text("VALUE = 3\n", encoding="utf-8")
+        path = write_module('''
+            import local_helper
+            import local_pkg
+            import local_ns.part
+            TOTAL = local_helper.VALUE + local_pkg.VALUE + local_ns.part.VALUE
+        ''', directory=modules_dir)
+        names = ["local_helper", "local_ns", "local_pkg"]
+
+        wrapper = ModuleWrapper(path, load=False)
+        assert wrapper.get_dependencies()["missing"] == names
+        with pytest.raises(MissingImportsError) as excinfo:
+            wrapper.load()
+        assert excinfo.value.siblings == tuple(names)
+
+        monkeypatch.syspath_prepend(str(modules_dir))
+
+        deps = wrapper.get_dependencies()
+        assert deps["missing"] == []
+        assert deps["third_party"] == names
+        assert wrapper.load().TOTAL == 6
+
     def test_does_not_import_discovered_modules(self, write_module, site_dir, tmp_path):
         marker = tmp_path / "imported"
         (site_dir / "side_effect_pkg.py").write_text(
@@ -564,6 +595,39 @@ class TestMissingImports:
         assert "needs_many" not in sys.modules
         assert "modwrap_test_missing_a, modwrap_test_missing_b, modwrap_test_missing_c" in str(error)
         assert "(failed on 'modwrap_test_missing_b')" in str(error)
+
+    def test_sibling_hint(self, write_module, tmp_path):
+        modules_dir = tmp_path / "modules"
+        modules_dir.mkdir(exist_ok=True)
+        (modules_dir / "local_helper.py").write_text("", encoding="utf-8")
+
+        with pytest.raises(MissingImportsError) as excinfo:
+            ModuleWrapper(write_module("import local_helper\n", directory=modules_dir))
+
+        error = excinfo.value
+        assert error.siblings == ("local_helper",)
+        assert "Found next to the module: local_helper. Its directory is not on sys.path" in str(error)
+        assert "PEP 723" not in str(error)
+
+    def test_sibling_and_distribution_hints_together(self, write_module, tmp_path):
+        modules_dir = tmp_path / "modules"
+        modules_dir.mkdir(exist_ok=True)
+        (modules_dir / "local_helper.py").write_text("", encoding="utf-8")
+
+        with pytest.raises(MissingImportsError) as excinfo:
+            ModuleWrapper(write_module("import local_helper\nimport modwrap_test_missing\n", directory=modules_dir))
+
+        error = excinfo.value
+        assert error.missing == ("local_helper", "modwrap_test_missing")
+        assert error.siblings == ("local_helper",)
+        assert "Found next to the module: local_helper." in str(error)
+        assert "PEP 723" in str(error)
+
+    def test_no_sibling_hint_when_none_exist(self, write_module):
+        with pytest.raises(MissingImportsError) as excinfo:
+            ModuleWrapper(write_module("import modwrap_test_missing\n"))
+        assert excinfo.value.siblings == ()
+        assert "Found next to the module" not in str(excinfo.value)
 
     def test_hint_without_script_block(self, write_module):
         with pytest.raises(MissingImportsError, match="in a PEP 723 '# /// script' block"):
